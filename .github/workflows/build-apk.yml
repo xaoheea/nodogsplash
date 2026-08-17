@@ -1,0 +1,147 @@
+name: Build nodogsplash APK
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      openwrt_version:
+        description: 'OpenWrt version (snapshot or 24.10.0 etc.)'
+        required: false
+        default: 'snapshot'
+      target:
+        description: 'Target system'
+        required: false
+        default: 'qualcommax'
+      subtarget:
+        description: 'Subtarget'
+        required: false
+        default: 'ipq60xx'
+
+env:
+  TARGET: ${{ github.event.inputs.target || 'qualcommax' }}
+  SUBTARGET: ${{ github.event.inputs.subtarget || 'ipq60xx' }}
+  OPENWRT_VERSION: ${{ github.event.inputs.openwrt_version || 'snapshot' }}
+
+jobs:
+  build:
+    name: Build APK (${{ github.event.inputs.target || 'qualcommax' }}/${{ github.event.inputs.subtarget || 'ipq60xx' }})
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libncurses-dev \
+            zlib1g-dev gawk git gettext unzip curl rsync \
+            python3 python3-pyelftools subversion
+
+      - name: Determine SDK URL
+        id: sdk
+        run: |
+          if [ "${{ env.OPENWRT_VERSION }}" = "snapshot" ]; then
+            BASE="https://downloads.openwrt.org/snapshots/targets/${{ env.TARGET }}/${{ env.SUBTARGET }}"
+          else
+            BASE="https://downloads.openwrt.org/releases/${{ env.OPENWRT_VERSION }}/targets/${{ env.TARGET }}/${{ env.SUBTARGET }}"
+          fi
+          echo "base_url=$BASE" >> $GITHUB_OUTPUT
+          SDK_FILE=$(curl -sL "$BASE/" | grep -oP 'openwrt-sdk-[^"]*\.Linux-x86_64\.tar\.xz' | head -1)
+          if [ -z "$SDK_FILE" ]; then
+            echo "Cannot find SDK at $BASE"
+            exit 1
+          fi
+          echo "sdk_file=$SDK_FILE" >> $GITHUB_OUTPUT
+          echo "SDK: $SDK_FILE"
+
+      - name: Cache SDK
+        id: cache-sdk
+        uses: actions/cache@v4
+        with:
+          path: sdk.tar.xz
+          key: sdk-${{ env.TARGET }}-${{ env.SUBTARGET }}-${{ env.OPENWRT_VERSION }}-${{ steps.sdk.outputs.sdk_file }}
+
+      - name: Download SDK
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        run: |
+          curl -L -o sdk.tar.xz "${{ steps.sdk.outputs.base_url }}/${{ steps.sdk.outputs.sdk_file }}"
+
+      - name: Extract SDK
+        run: |
+          mkdir -p sdk
+          tar xf sdk.tar.xz -C sdk --strip-components=1
+
+      - name: Copy nodogsplash package
+        run: |
+          mkdir -p sdk/package/network/services/nodogsplash
+          cp -r openwrt/* sdk/package/network/services/nodogsplash/
+
+      - name: Update feeds
+        working-directory: sdk
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure
+        working-directory: sdk
+        run: |
+          echo "CONFIG_PACKAGE_nodogsplash=y" >> .config
+          # Ensure APK format for snapshot builds
+          if [ "${{ env.OPENWRT_VERSION }}" = "snapshot" ]; then
+            echo "CONFIG_USE_APK=y" >> .config
+          fi
+          make defconfig
+
+      - name: Build package
+        working-directory: sdk
+        run: |
+          make package/nodogsplash/compile V=s -j$(nproc) || \
+            make package/nodogsplash/compile V=s -j1
+
+      - name: Collect packages
+        run: |
+          mkdir -p artifacts
+          find sdk/bin/ -name "nodogsplash*.apk" -exec cp {} artifacts/ \; 2>/dev/null || true
+          find sdk/bin/ -name "nodogsplash*.ipk" -exec cp {} artifacts/ \; 2>/dev/null || true
+          echo "## Built packages" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          ls -la artifacts/ | tee -a $GITHUB_STEP_SUMMARY
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nodogsplash-${{ env.TARGET }}-${{ env.SUBTARGET }}
+          path: artifacts/*
+          retention-days: 30
+
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: nodogsplash-${{ env.TARGET }}-${{ env.SUBTARGET }}
+          path: artifacts/
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          body: |
+            ## nodogsplash APK package
+
+            Built for OpenWrt ${{ env.OPENWRT_VERSION }} (${{ env.TARGET }}/${{ env.SUBTARGET }})
+
+            ### Installation
+            ```sh
+            apk add nodogsplash-*.apk --allow-untrusted
+            ```
