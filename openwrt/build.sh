@@ -38,7 +38,7 @@ fi
 info "Fetching SDK URL from: $SDK_BASE_URL"
 
 SDK_PAGE=$(curl -sL "$SDK_BASE_URL/" 2>/dev/null || error "Cannot fetch SDK directory listing")
-SDK_FILE=$(echo "$SDK_PAGE" | grep -oP 'openwrt-sdk-[^"]*\.Linux-x86_64\.tar\.xz' | head -1)
+SDK_FILE=$(echo "$SDK_PAGE" | grep -oP 'openwrt-sdk-[^"]*\.Linux-x86_64\.tar\.(xz|zst)' | head -1)
 
 if [ -z "$SDK_FILE" ]; then
     error "Cannot find SDK tarball for $TARGET/$SUBTARGET. Check: $SDK_BASE_URL"
@@ -61,11 +61,12 @@ else
 fi
 
 # --- Extract SDK ---
-SDK_DIR="$WORK_DIR/${SDK_FILE%.tar.xz}"
+SDK_DIR="$WORK_DIR/$(basename "${SDK_FILE%.tar.*}")"
 if [ -d "$SDK_DIR" ]; then
     info "SDK already extracted"
 else
     info "Extracting SDK..."
+    command -v zstd >/dev/null 2>&1 || sudo apt-get install -y zstd
     mkdir -p "$SDK_DIR"
     tar xf "$SDK_TARBALL" -C "$SDK_DIR" --strip-components=1
 fi

@@ -51,7 +51,7 @@ jobs:
             BASE="https://downloads.openwrt.org/releases/${{ env.OPENWRT_VERSION }}/targets/${{ env.TARGET }}/${{ env.SUBTARGET }}"
           fi
           echo "base_url=$BASE" >> $GITHUB_OUTPUT
-          SDK_FILE=$(curl -sL "$BASE/" | grep -oP 'openwrt-sdk-[^"]*\.Linux-x86_64\.tar\.xz' | head -1)
+          SDK_FILE=$(curl -sL "$BASE/" | grep -oP 'openwrt-sdk-[^"]*\.Linux-x86_64\.tar\.(xz|zst)' | head -1)
           if [ -z "$SDK_FILE" ]; then
             echo "Cannot find SDK at $BASE"
             exit 1
@@ -63,18 +63,19 @@ jobs:
         id: cache-sdk
         uses: actions/cache@v4
         with:
-          path: sdk.tar.xz
+          path: sdk.tar
           key: sdk-${{ env.TARGET }}-${{ env.SUBTARGET }}-${{ env.OPENWRT_VERSION }}-${{ steps.sdk.outputs.sdk_file }}
 
       - name: Download SDK
         if: steps.cache-sdk.outputs.cache-hit != 'true'
         run: |
-          curl -L -o sdk.tar.xz "${{ steps.sdk.outputs.base_url }}/${{ steps.sdk.outputs.sdk_file }}"
+          curl -L -o sdk.tar "${{ steps.sdk.outputs.base_url }}/${{ steps.sdk.outputs.sdk_file }}"
 
       - name: Extract SDK
         run: |
+          sudo apt-get install -y zstd
           mkdir -p sdk
-          tar xf sdk.tar.xz -C sdk --strip-components=1
+          tar xf sdk.tar -C sdk --strip-components=1
 
       - name: Copy nodogsplash package
         run: |
